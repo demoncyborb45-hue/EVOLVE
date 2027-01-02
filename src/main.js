@@ -23,7 +23,7 @@ if (!app) {
   throw new Error('The dashboard root element #app was not found.')
 }
 
-registerPwa()
+registerPwa({ baseUrl: import.meta.env.BASE_URL })
 
 let profile
 try {
