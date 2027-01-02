@@ -1,11 +1,15 @@
 import { MAX_DURATION_MS, MIN_DURATION_MS, TIMER_MODES, normalizeTimerConfig } from './timer-config.js'
 
 export const TIMER_STATE_STORAGE_KEY = 'evolve.timer.state.v1'
-export const FOCUS_SESSIONS_STORAGE_KEY = 'evolve.focusSessions.v1'
+export const FOCUS_SESSIONS_STORAGE_KEY = 'evolve.focusSessions.v2'
+export const LEGACY_FOCUS_SESSIONS_STORAGE_KEY = 'evolve.focusSessions.v1'
 export const MAX_FOCUS_SESSION_RECORDS = 500
 
 const statuses = ['idle', 'running', 'paused', 'completed']
 const pomodoroPhases = ['focus', 'shortBreak', 'longBreak']
+const FOCUS_SESSION_ACTIVITY_SOURCE = 'focusSession.completed'
+const MAX_ACTIVITY_TIMESTAMP = Date.UTC(9999, 11, 30)
+const activityEventIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
 
 function failure(message) {
   return { ok: false, error: new Error(message) }
@@ -168,22 +172,102 @@ function validatePersistedState(value) {
 }
 
 function validateFocusSessions(value) {
+  if (!Array.isArray(value)) {
+    return false
+  }
+
+  const ids = new Set()
+  for (const session of value) {
+    if (
+      !session ||
+      typeof session.id !== 'string' ||
+      session.id.length === 0 ||
+      session.phase !== 'focus' ||
+      !Number.isFinite(session.startedAtWallMs) ||
+      !Number.isFinite(session.completedAtWallMs) ||
+      !Number.isSafeInteger(session.durationMs) ||
+      session.durationMs <= 0 ||
+      !Number.isSafeInteger(session.actualDurationMs) ||
+      session.actualDurationMs < 0 ||
+      session.actualDurationMs > session.durationMs ||
+      ids.has(session.id)
+    ) {
+      return false
+    }
+
+    ids.add(session.id)
+  }
+  return true
+}
+
+function validateActivityEvents(value) {
+  if (!Array.isArray(value)) {
+    return false
+  }
+
+  const eventIds = new Set()
+  return value.every((event) => {
+    if (
+      !event ||
+      typeof event !== 'object' ||
+      Array.isArray(event) ||
+      Object.keys(event).length !== 4 ||
+      !Object.hasOwn(event, 'eventId') ||
+      !Object.hasOwn(event, 'sourceType') ||
+      !Object.hasOwn(event, 'entityId') ||
+      !Object.hasOwn(event, 'occurredAt') ||
+      typeof event.eventId !== 'string' ||
+      !activityEventIdPattern.test(event.eventId) ||
+      event.sourceType !== FOCUS_SESSION_ACTIVITY_SOURCE ||
+      event.entityId !== event.eventId ||
+      !Number.isSafeInteger(event.occurredAt) ||
+      event.occurredAt < 0 ||
+      event.occurredAt > MAX_ACTIVITY_TIMESTAMP ||
+      eventIds.has(event.eventId)
+    ) {
+      return false
+    }
+
+    eventIds.add(event.eventId)
+    return true
+  })
+}
+
+function validateCompletedSessionIds(value) {
+  if (!Array.isArray(value)) {
+    return false
+  }
+
+  const ids = new Set()
+  for (const id of value) {
+    if (typeof id !== 'string' || id.length === 0 || ids.has(id)) {
+      return false
+    }
+    ids.add(id)
+  }
+  return true
+}
+
+function isFocusHistoryEnvelope(value) {
   return (
-    Array.isArray(value) &&
-    value.every(
-      (session) =>
-        session &&
-        typeof session.id === 'string' &&
-        session.id.length > 0 &&
-        session.phase === 'focus' &&
-        Number.isFinite(session.startedAtWallMs) &&
-        Number.isFinite(session.completedAtWallMs) &&
-        Number.isSafeInteger(session.durationMs) &&
-        session.durationMs > 0 &&
-        Number.isSafeInteger(session.actualDurationMs) &&
-        session.actualDurationMs >= 0 &&
-        session.actualDurationMs <= session.durationMs,
-    )
+    value !== null &&
+    typeof value === 'object' &&
+    !Array.isArray(value) &&
+    value.schemaVersion === 2 &&
+    Array.isArray(value.sessions) &&
+    value.sessions.length <= MAX_FOCUS_SESSION_RECORDS &&
+    Array.isArray(value.activityEvents) &&
+    Array.isArray(value.completedSessionIds) &&
+    Object.keys(value).length === 4 &&
+    Object.hasOwn(value, 'schemaVersion') &&
+    Object.hasOwn(value, 'sessions') &&
+    Object.hasOwn(value, 'activityEvents') &&
+    Object.hasOwn(value, 'completedSessionIds') &&
+    validateFocusSessions(value.sessions) &&
+    validateActivityEvents(value.activityEvents) &&
+    validateCompletedSessionIds(value.completedSessionIds) &&
+    value.sessions.every((session) => value.completedSessionIds.includes(session.id)) &&
+    value.activityEvents.every((event) => value.completedSessionIds.includes(event.eventId))
   )
 }
 
@@ -244,33 +328,158 @@ export class TimerPersistence {
   }
 
   appendFocusSession(session) {
-    const readResult = readJson(this.storage, FOCUS_SESSIONS_STORAGE_KEY, 'focus session history')
+    if (!validateFocusSessions([session])) {
+      return failure('The completed focus session is invalid and was not recorded.')
+    }
+
+    const readResult = this.readFocusHistory()
     if (!readResult.ok) {
       return readResult
     }
 
-    const sessions = readResult.value ?? []
-    if (!validateFocusSessions(sessions)) {
-      return failure('Saved focus session history is invalid; the completed session was not recorded.')
+    const { sessions, activityEvents, completedSessionIds } = readResult.value
+
+    if (completedSessionIds.includes(session.id)) {
+      return {
+        ok: true,
+        inserted: false,
+        eventPersisted: activityEvents.some((event) => event.eventId === session.id),
+      }
     }
 
-    if (sessions.some((existing) => existing.id === session.id)) {
-      return { ok: true, inserted: false }
+    const event = {
+      eventId: session.id,
+      sourceType: FOCUS_SESSION_ACTIVITY_SOURCE,
+      entityId: session.id,
+      occurredAt: session.completedAtWallMs,
+    }
+    const nextActivityEvents = activityEvents.some(
+      (existing) => existing.eventId === event.eventId,
+    )
+      ? activityEvents
+      : [...activityEvents, event]
+    const nextSessions = [...sessions, { ...session }].slice(-MAX_FOCUS_SESSION_RECORDS)
+    const nextCompletedSessionIds = [...completedSessionIds, session.id]
+    const result = this.writeFocusHistory(
+      nextSessions,
+      nextActivityEvents,
+      nextCompletedSessionIds,
+    )
+    return result.ok
+      ? { ok: true, inserted: true, eventPersisted: true }
+      : result
+  }
+
+  readFocusHistory() {
+    const current = readJson(this.storage, FOCUS_SESSIONS_STORAGE_KEY, 'focus session history')
+    if (!current.ok) {
+      return current
+    }
+    if (current.value !== null) {
+      if (!isFocusHistoryEnvelope(current.value)) {
+        return failure('Saved focus session history is invalid. It was not restored.')
+      }
+      return {
+        ok: true,
+        value: {
+          sessions: current.value.sessions.map((session) => ({ ...session })),
+          activityEvents: current.value.activityEvents.map((event) => ({ ...event })),
+          completedSessionIds: [...current.value.completedSessionIds],
+        },
+      }
     }
 
+    const legacy = readJson(
+      this.storage,
+      LEGACY_FOCUS_SESSIONS_STORAGE_KEY,
+      'legacy focus session history',
+    )
+    if (!legacy.ok) {
+      return legacy
+    }
+    if (legacy.value === null) {
+      return {
+        ok: true,
+        value: { sessions: [], activityEvents: [], completedSessionIds: [] },
+      }
+    }
+    if (!validateFocusSessions(legacy.value)) {
+      return failure('Saved legacy focus session history is invalid and was not migrated.')
+    }
+
+    const migrated = {
+      sessions: legacy.value
+        .slice(-MAX_FOCUS_SESSION_RECORDS)
+        .map((session) => ({ ...session })),
+      activityEvents: [],
+      completedSessionIds: legacy.value.map((session) => session.id),
+    }
+    const writeResult = this.writeFocusHistory(
+      migrated.sessions,
+      migrated.activityEvents,
+      migrated.completedSessionIds,
+    )
+    if (!writeResult.ok) {
+      return failure(`Legacy focus session history could not be migrated: ${writeResult.error.message}`)
+    }
+    return { ok: true, value: migrated }
+  }
+
+  writeFocusHistory(sessions, activityEvents, completedSessionIds) {
     if (!this.storage) {
-      return failure('Browser storage is unavailable; the completed session was not persisted.')
+      return failure('Browser storage is unavailable; focus session history was not persisted.')
+    }
+    const value = {
+      schemaVersion: 2,
+      sessions,
+      activityEvents,
+      completedSessionIds,
+    }
+    if (!isFocusHistoryEnvelope(value)) {
+      return failure('Focus session history or activity events are invalid and were not persisted.')
     }
 
     try {
-      this.storage.setItem(
-        FOCUS_SESSIONS_STORAGE_KEY,
-        JSON.stringify([...sessions, session].slice(-MAX_FOCUS_SESSION_RECORDS)),
-      )
-      return { ok: true, inserted: true }
+      this.storage.setItem(FOCUS_SESSIONS_STORAGE_KEY, JSON.stringify(value))
+      return { ok: true }
     } catch {
-      return failure('The completed focus session could not be saved to local storage.')
+      return failure('Focus session history and activity events could not be saved to local storage.')
     }
+  }
+
+  getPendingActivityEvents() {
+    const result = this.readFocusHistory()
+    if (!result.ok) {
+      return result
+    }
+    return {
+      ok: true,
+      events: result.value.activityEvents.map((event) => ({ ...event })),
+    }
+  }
+
+  acknowledgeActivityEvent(eventId) {
+    if (typeof eventId !== 'string' || !activityEventIdPattern.test(eventId)) {
+      return failure('Activity event ID is invalid.')
+    }
+
+    const result = this.readFocusHistory()
+    if (!result.ok) {
+      return result
+    }
+    const { sessions, activityEvents, completedSessionIds } = result.value
+    if (!activityEvents.some((event) => event.eventId === eventId)) {
+      return { ok: true, acknowledged: false }
+    }
+
+    const writeResult = this.writeFocusHistory(
+      sessions,
+      activityEvents.filter((event) => event.eventId !== eventId),
+      completedSessionIds,
+    )
+    return writeResult.ok
+      ? { ok: true, acknowledged: true }
+      : writeResult
   }
 
   getCompletedFocusSessions(options = {}) {
@@ -286,15 +495,12 @@ export class TimerPersistence {
       return failure(`limit must be an integer between 1 and ${MAX_FOCUS_SESSION_RECORDS}.`)
     }
 
-    const result = readJson(this.storage, FOCUS_SESSIONS_STORAGE_KEY, 'focus session history')
+    const result = this.readFocusHistory()
     if (!result.ok) {
       return result
     }
 
-    const sessions = result.value ?? []
-    if (!validateFocusSessions(sessions)) {
-      return failure('Saved focus session history is invalid.')
-    }
+    const sessions = result.value.sessions
 
     const filtered = sessions
       .filter((session) => sinceWallMs === undefined || session.completedAtWallMs >= sinceWallMs)

@@ -84,7 +84,17 @@ function setHidden(element, hidden) {
   element.hidden = hidden
 }
 
-export function mountTimerUI(root, timerService) {
+export function mountTimerUI(
+  root,
+  timerService,
+  { onReady = () => {}, onDataChange = () => {} } = {},
+) {
+  if (typeof onReady !== 'function') {
+    throw new TypeError('Timer UI onReady must be a function.')
+  }
+  if (typeof onDataChange !== 'function') {
+    throw new TypeError('Timer UI onDataChange must be a function.')
+  }
   const panel = requiredElement(root, '[data-timer-panel]')
   const refs = {
     mode: requiredElement(panel, '[data-timer-mode]'),
@@ -275,6 +285,7 @@ export function mountTimerUI(root, timerService) {
       event.reason === 'initialized'
     ) {
       refreshTodaySummary()
+      onDataChange()
     }
     if (event.type === 'persistenceerror') {
       showMessage(event.message)
@@ -367,6 +378,7 @@ export function mountTimerUI(root, timerService) {
       }
       render(snapshot)
       unsubscribe = timerService.subscribe(onTimerEvent)
+      onReady()
     })
     .catch((error) => {
       if (!disposed) {

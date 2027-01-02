@@ -22,6 +22,34 @@ The dashboard keeps presentation in its timer UI adapter and calls this service 
 - `syncProvider`: a snapshot transport; defaults to `createTimerSyncProvider()`.
 - `clock`, `scheduler`, `tickIntervalMs`, `idFactory`, and `onListenerError`: injectable infrastructure for deterministic tests and host integration.
 
+Completed focus history is stored under `evolve.focusSessions.v2` as
+`{ schemaVersion: 2, sessions: [...], activityEvents: [...],
+completedSessionIds: [...] }`. Session history retains the most recent 500
+records; pending activity events and the completed-session ID ledger are
+retained independently of that cap. The ledger prevents a delayed retry from
+recreating an acknowledged event after its session has aged out of history.
+Both the session and its `focusSession.completed` activity event are written
+together in one storage operation. The event uses the session ID as both
+`eventId` and `entityId`, and uses `completedAtWallMs` as `occurredAt`.
+
+When the v2 key is absent, valid session records in the legacy raw-array key
+`evolve.focusSessions.v1` are copied to the v2 envelope with an empty activity
+outbox. The legacy value is retained and no activity is inferred for historical
+sessions; their IDs are included in the deduplication ledger. An invalid legacy
+value is left untouched; a failed migration is reported and can be retried.
+Once v2 exists, it is authoritative and stale v1 writes are not merged.
+Unacknowledged events and deduplication IDs are intentionally not capped. The
+permanent deduplication ledger grows with every completed session, including
+acknowledged and migrated sessions; LocalStorage has finite quota, and each
+update rewrites the envelope. Over time, quota exhaustion can prevent new
+session and activity-event writes. Such failures are reported through
+`persistenceerror` and set `persistenceStatus` to `degraded`; the timer
+continues in memory and retries queued sessions during checkpoints and
+recovery when timer-state persistence is available. If both history and
+timer-state writes fail, queued work may exist only in memory and crash recovery
+is not guaranteed. IDs are not pruned because doing so would weaken permanent
+duplicate prevention.
+
 ## Lifecycle and ownership
 
 Call and await `initialize()` once. It returns the initial snapshot and acquires exclusive timer control where Web Locks are available. If another tab owns the timer, this service is read-only: `canControl` is false and control methods throw `TimerOwnershipError`. Web Locks are required for safe control; unsupported browsers fail closed.
@@ -66,6 +94,8 @@ Control methods return the resulting snapshot unless noted:
 - `recordLap()` returns the recorded lap
 - `checkpoint()` persists state and retries queued focus records; returns `{ ok: true }` or `{ ok: false, error }` (including from a read-only or disposed service).
 - `getCompletedFocusSessions({ sinceWallMs?, limit? })` returns `{ ok: true, sessions }` on success. For a valid query, a storage or synchronization failure returns `{ ok: false, error, sessions }`, where `sessions` contains any safely available persisted/local/remote pending records, deduplicated by session ID. Invalid options return `{ ok: false, error }` without a `sessions` property. `limit` must be an integer from 1 to 500; `sinceWallMs`, when supplied, must be finite.
+- `getPendingActivityEvents()` returns `{ ok: true, events }` with immutable event snapshots, or `{ ok: false, error }` if the outbox cannot be read.
+- `acknowledgeActivityEvent(eventId)` removes only that pending event and returns `{ ok: true, acknowledged }`. `acknowledged` is `false` when the event is already absent. Persistence failures return `{ ok: false, error }` and leave the event pending. Only the controller may acknowledge events; read-only instances return an ownership error.
 - `dispose()`
 
 Illegal transitions throw `TimerTransitionError`; invalid configuration throws `TimerConfigurationError`. Storage failures are reported through `persistenceerror` and `persistenceStatus`, without stopping in-memory timer operation.
@@ -81,7 +111,7 @@ Every event includes a frozen `snapshot`. Subscribers should use `statechange` f
 - `statechange`: `reason` is `snapshot`, an action name, `tick`, `initialized`, or `remoteUpdate`.
 - `timercompleted`: `mode`, `source`, `completedAtWallMs`.
 - `phasecompleted`: `phase`, `nextPhase`, `transitionMode`, `source`.
-- `focusSessionCompleted`: `session`, `persisted`, `duplicate`. The snapshot reflects the completed phase transition and has the focus `sessionId` cleared.
+- `focusSessionCompleted`: `session`, `persisted`, `duplicate`. `persisted` is true only when the matching activity event is currently present in the durable pending outbox when this notification is emitted. It is false for a replay of a migrated historical session (migration does not create events) or a duplicate whose event was already acknowledged. `duplicate` indicates that this completion ID was already recorded, so no new event was added. The snapshot reflects the completed phase transition and has the focus `sessionId` cleared.
 - `laprecorded`: `lap`.
 - `clockadjusted`: `direction`, `message`.
 - `persistenceerror`: `operation`, `message`.

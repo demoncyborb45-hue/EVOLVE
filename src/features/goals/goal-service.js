@@ -12,6 +12,7 @@ import {
   normalizeGoalProgress,
   normalizeNewGoal,
   validateGoalDate,
+  validateGoalActivityEventId,
   validateGoalId,
   validateGoalMonth,
   validateGoalRecord,
@@ -32,6 +33,22 @@ function createRandomGoalId() {
 
   throw new GoalIdentifierError(
     'A secure random ID generator is unavailable; inject an idFactory to create goals.',
+  )
+}
+
+function createRandomGoalActivityEventId() {
+  const cryptoProvider = globalThis.crypto
+  if (typeof cryptoProvider?.randomUUID === 'function') {
+    return `goal-progress-${cryptoProvider.randomUUID()}`
+  }
+  if (typeof cryptoProvider?.getRandomValues === 'function') {
+    const bytes = cryptoProvider.getRandomValues(new Uint8Array(16))
+    const randomPart = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    return `goal-progress-${randomPart}`
+  }
+
+  throw new GoalIdentifierError(
+    'A secure random ID generator is unavailable; inject an activityEventIdFactory to increase goal progress.',
   )
 }
 
@@ -118,8 +135,10 @@ export class GoalService {
   #storage
   #clock
   #idFactory
+  #activityEventIdFactory
   #onListenerError
   #goals
+  #activityEvents
   #listeners = new Set()
   #disposed = false
 
@@ -128,6 +147,7 @@ export class GoalService {
     key,
     clock = () => Date.now(),
     idFactory = createRandomGoalId,
+    activityEventIdFactory = createRandomGoalActivityEventId,
     onListenerError = (error) => console.error('Goal service listener failed.', error),
   } = {}) {
     if (typeof clock !== 'function') {
@@ -136,6 +156,11 @@ export class GoalService {
     if (typeof idFactory !== 'function') {
       throw new GoalValidationError('idFactory must be a function returning a goal ID.')
     }
+    if (typeof activityEventIdFactory !== 'function') {
+      throw new GoalValidationError(
+        'activityEventIdFactory must be a function returning an activity event ID.',
+      )
+    }
     if (typeof onListenerError !== 'function') {
       throw new GoalValidationError('onListenerError must be a function.')
     }
@@ -143,8 +168,11 @@ export class GoalService {
     this.#storage = new GoalStorage({ storage, key })
     this.#clock = clock
     this.#idFactory = idFactory
+    this.#activityEventIdFactory = activityEventIdFactory
     this.#onListenerError = onListenerError
-    this.#goals = this.#storage.load()
+    const state = this.#storage.load()
+    this.#goals = state.goals
+    this.#activityEvents = state.activityEvents
   }
 
   getGoals(options = {}) {
@@ -176,6 +204,31 @@ export class GoalService {
     validateGoalId(id)
     const goal = this.#refresh().find((candidate) => candidate.id === id)
     return snapshotGoal(goal ?? null)
+  }
+
+  getPendingActivityEvents() {
+    this.#assertActive()
+    this.#refresh()
+    return Object.freeze(
+      this.#activityEvents.map((event) => Object.freeze({ ...event })),
+    )
+  }
+
+  acknowledgeActivityEvent(eventId) {
+    this.#assertActive()
+    validateGoalActivityEventId(eventId)
+    this.#refresh()
+
+    if (!this.#activityEvents.some((event) => event.eventId === eventId)) {
+      return false
+    }
+
+    const activityEvents = this.#activityEvents.filter(
+      (event) => event.eventId !== eventId,
+    )
+    this.#storage.save(this.#goals, activityEvents)
+    this.#activityEvents = activityEvents
+    return true
   }
 
   getGoalsForMonth(month, options = {}) {
@@ -438,12 +491,26 @@ export class GoalService {
     validateGoalRecord(goal)
     const next = [...current]
     next[index] = goal
+    let activityEvents = this.#activityEvents
+    if (progress > existing.progress) {
+      activityEvents = [
+        ...activityEvents,
+        Object.freeze({
+          eventId: this.#createActivityEventId(),
+          sourceType: 'goal.progress-increased',
+          entityId: goal.id,
+          occurredAt: timestamp,
+          progressBefore: existing.progress,
+          progressAfter: progress,
+        }),
+      ]
+    }
     const eventType = existing.completed === completed
       ? 'goalprogress'
       : completed
         ? 'goalcompleted'
         : 'goalreopened'
-    this.#commit(next, eventType, goal)
+    this.#commit(next, eventType, goal, undefined, activityEvents)
     return snapshotGoal(goal)
   }
 
@@ -487,14 +554,16 @@ export class GoalService {
   }
 
   #refresh() {
-    const goals = this.#storage.load()
-    this.#goals = goals
-    return goals
+    const state = this.#storage.load()
+    this.#goals = state.goals
+    this.#activityEvents = state.activityEvents
+    return state.goals
   }
 
-  #commit(goals, type, goal, goalIds) {
-    this.#storage.save(goals)
+  #commit(goals, type, goal, goalIds, activityEvents = this.#activityEvents) {
+    this.#storage.save(goals, activityEvents)
     this.#goals = goals
+    this.#activityEvents = activityEvents
     const event = {
       type,
       goals: snapshotGoals(goals),
@@ -506,6 +575,33 @@ export class GoalService {
       event.goalIds = Object.freeze([...goalIds])
     }
     this.#emit(Object.freeze(event))
+  }
+
+  #createActivityEventId() {
+    let eventId
+    try {
+      eventId = this.#activityEventIdFactory()
+    } catch (error) {
+      throw new GoalIdentifierError(
+        'Unable to generate a goal progress activity event ID.',
+        { cause: error },
+      )
+    }
+
+    try {
+      validateGoalActivityEventId(eventId)
+    } catch (error) {
+      throw new GoalIdentifierError(
+        'The activityEventIdFactory returned an invalid event ID.',
+        { cause: error },
+      )
+    }
+    if (this.#activityEvents.some((event) => event.eventId === eventId)) {
+      throw new GoalIdentifierError(
+        `The activityEventIdFactory returned a pending event ID "${eventId}" again.`,
+      )
+    }
+    return eventId
   }
 
   #emit(event) {

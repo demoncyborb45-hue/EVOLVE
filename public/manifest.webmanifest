@@ -1,0 +1,19 @@
+{
+  "id": "/",
+  "name": "EVOLVE",
+  "short_name": "EVOLVE",
+  "description": "Personal productivity and focus management.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0b0b0d",
+  "theme_color": "#0b0b0d",
+  "icons": [
+    {
+      "src": "/icons/evolve.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

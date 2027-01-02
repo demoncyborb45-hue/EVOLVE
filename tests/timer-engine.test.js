@@ -1074,7 +1074,12 @@ test('checkpoint retries pending focus-session writes without creating duplicate
   const pendingHistory = timer.getCompletedFocusSessions()
   assert.equal(pendingHistory.sessions.length, 1)
   storage.failFocusHistoryWrites = false
-  originalSetItem(FOCUS_SESSIONS_STORAGE_KEY, JSON.stringify(pendingHistory.sessions))
+  originalSetItem(FOCUS_SESSIONS_STORAGE_KEY, JSON.stringify({
+    schemaVersion: 2,
+    sessions: pendingHistory.sessions,
+    activityEvents: [],
+    completedSessionIds: pendingHistory.sessions.map((session) => session.id),
+  }))
   assert.equal(timer.getCompletedFocusSessions().sessions.length, 1)
   assert.equal(timer.checkpoint().ok, true)
   assert.equal(timer.getSnapshot().pendingFocusSessionCount, 0)

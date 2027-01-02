@@ -40,6 +40,15 @@ const filterFields = new Set([
   'sortBy',
   'sortOrder',
 ])
+const activityEventFields = new Set([
+  'eventId',
+  'sourceType',
+  'entityId',
+  'occurredAt',
+  'progressBefore',
+  'progressAfter',
+])
+const activityEventIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -327,6 +336,60 @@ export function validateGoalCollection(goals) {
     ids.add(goal.id)
   }
   return goals
+}
+
+export function validateGoalActivityEventId(eventId) {
+  if (typeof eventId !== 'string' || !activityEventIdPattern.test(eventId)) {
+    throw new GoalValidationError(
+      'Activity event ID must be a non-empty string of safe characters.',
+    )
+  }
+  return eventId
+}
+
+export function validateGoalActivityEvent(event) {
+  if (!isRecord(event)) {
+    throw new GoalValidationError('Stored goal activity event must be an object.')
+  }
+  assertAllowedKeys(event, activityEventFields, 'Stored goal activity event')
+  if (Object.keys(event).length !== activityEventFields.size) {
+    throw new GoalValidationError('Stored goal activity event is missing required fields.')
+  }
+
+  validateGoalActivityEventId(event.eventId)
+  if (event.sourceType !== 'goal.progress-increased') {
+    throw new GoalValidationError('Stored goal activity event source type is invalid.')
+  }
+  validateGoalId(event.entityId)
+  if (!Number.isSafeInteger(event.occurredAt) || event.occurredAt < 0) {
+    throw new GoalValidationError('Stored goal activity event timestamp is invalid.')
+  }
+  normalizeGoalProgress(event.progressBefore)
+  normalizeGoalProgress(event.progressAfter)
+  if (event.progressAfter <= event.progressBefore) {
+    throw new GoalValidationError(
+      'Stored goal activity event must record an increase in progress.',
+    )
+  }
+  return event
+}
+
+export function validateGoalActivityEvents(events) {
+  if (!Array.isArray(events)) {
+    throw new GoalValidationError('Stored goal activity events must be an array.')
+  }
+
+  const eventIds = new Set()
+  for (const event of events) {
+    validateGoalActivityEvent(event)
+    if (eventIds.has(event.eventId)) {
+      throw new GoalValidationError(
+        `Stored goal activity event ID "${event.eventId}" is duplicated.`,
+      )
+    }
+    eventIds.add(event.eventId)
+  }
+  return events
 }
 
 export function normalizeGoalFilters(options = {}) {

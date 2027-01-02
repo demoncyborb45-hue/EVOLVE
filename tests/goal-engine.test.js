@@ -4,6 +4,7 @@ import test from 'node:test'
 import {
   calculateCompletionPercentage,
   createGoalService,
+  GOALS_STORAGE_KEY,
   GoalIdentifierError,
   GoalNotFoundError,
   GoalServiceDisposedError,
@@ -582,7 +583,7 @@ test('a throwing fallback logger cannot interrupt goal persistence or later subs
     service.subscribe((event) => receivedEvents.push(event.type))
 
     const created = service.createGoal(goalInput({ title: 'Persist despite reporting failures' }))
-    const savedGoals = JSON.parse(storage.getItem('evolve.goals.v1')).goals
+    const savedGoals = JSON.parse(storage.getItem(GOALS_STORAGE_KEY)).goals
 
     assert.equal(savedGoals[0].id, created.id)
     assert.equal(savedGoals[0].title, 'Persist despite reporting failures')

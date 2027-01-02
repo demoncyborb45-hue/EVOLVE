@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   createTaskService,
+  TASKS_STORAGE_KEY,
   TaskIdentifierError,
   TaskNotFoundError,
   TaskServiceDisposedError,
@@ -493,7 +494,7 @@ test('a throwing fallback logger cannot interrupt task persistence or later subs
     service.subscribe((event) => receivedEvents.push(event.type))
 
     const created = service.createTask({ title: 'Persist despite reporting failures' })
-    const savedTasks = JSON.parse(storage.getItem('evolve.tasks.v1')).tasks
+    const savedTasks = JSON.parse(storage.getItem(TASKS_STORAGE_KEY)).tasks
 
     assert.equal(savedTasks[0].id, created.id)
     assert.equal(savedTasks[0].title, 'Persist despite reporting failures')

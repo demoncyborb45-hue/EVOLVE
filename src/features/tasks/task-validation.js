@@ -27,6 +27,13 @@ const filterFields = new Set([
   'sortBy',
   'sortOrder',
 ])
+const activityEventFields = new Set([
+  'eventId',
+  'sourceType',
+  'entityId',
+  'occurredAt',
+])
+const activityEventIdPattern = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,255}$/
 
 function isRecord(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -243,6 +250,54 @@ export function validateTaskCollection(tasks) {
   }
 
   return tasks
+}
+
+export function validateTaskActivityEventId(eventId) {
+  if (typeof eventId !== 'string' || !activityEventIdPattern.test(eventId)) {
+    throw new TaskValidationError(
+      'Activity event ID must be a non-empty string of safe characters.',
+    )
+  }
+  return eventId
+}
+
+export function validateTaskActivityEvent(event) {
+  if (!isRecord(event)) {
+    throw new TaskValidationError('Stored task activity event must be an object.')
+  }
+  assertAllowedKeys(event, activityEventFields, 'Stored task activity event')
+  if (Object.keys(event).length !== activityEventFields.size) {
+    throw new TaskValidationError('Stored task activity event is missing required fields.')
+  }
+
+  validateTaskActivityEventId(event.eventId)
+  if (event.sourceType !== 'task.completed') {
+    throw new TaskValidationError('Stored task activity event source type is invalid.')
+  }
+  validateTaskId(event.entityId)
+  if (!Number.isSafeInteger(event.occurredAt) || event.occurredAt < 0) {
+    throw new TaskValidationError('Stored task activity event timestamp is invalid.')
+  }
+  return event
+}
+
+export function validateTaskActivityEvents(events) {
+  if (!Array.isArray(events)) {
+    throw new TaskValidationError('Stored task activity events must be an array.')
+  }
+
+  const eventIds = new Set()
+  for (const event of events) {
+    validateTaskActivityEvent(event)
+    if (eventIds.has(event.eventId)) {
+      throw new TaskValidationError(
+        `Stored task activity event ID "${event.eventId}" is duplicated.`,
+      )
+    }
+    eventIds.add(event.eventId)
+  }
+
+  return events
 }
 
 export function normalizeTaskFilters(options = {}) {

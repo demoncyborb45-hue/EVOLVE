@@ -30,18 +30,32 @@ tasks.dispose()
 
 - `storage`: Storage-compatible object with `getItem` and `setItem`. Defaults
   to `globalThis.localStorage`.
-- `key`: optional storage key. Defaults to `evolve.tasks.v1`.
+- `key`: optional storage key. Defaults to `evolve.tasks.v2`. The default
+  store imports valid records from `evolve.tasks.v1` when no v2 record exists.
 - `clock`: function returning a non-negative safe integer Unix timestamp in
   milliseconds. Defaults to `Date.now`.
 - `idFactory`: function returning a unique safe string ID. Defaults to a
   cryptographically random `task-...` ID. Inject this in deterministic tests.
+- `activityEventIdFactory`: function returning a unique safe activity event ID.
+  Defaults to a cryptographically secure random ID. Inject this in deterministic
+  tests.
 - `onListenerError`: optional callback receiving `(error, event)` when a
   subscriber throws.
 
-Data is stored as `{ schemaVersion: 1, tasks: [...] }`. Invalid JSON, an
-unsupported schema, or semantically invalid records cause `TaskStorageError`;
-the service leaves that stored value untouched instead of replacing it with an
-empty list. Storage reads/writes that fail also throw `TaskStorageError`.
+Data is stored in one LocalStorage value as
+`{ schemaVersion: 2, tasks: [...], activityEvents: [...] }`. A valid v1
+`{ schemaVersion: 1, tasks: [...] }` record is copied to the v2 key with an
+empty activity outbox; the v1 value is retained and no historical activity is
+inferred from existing completed tasks. The v2 write is a single storage
+operation, so an interrupted/failed migration leaves the v1 record available
+for retry. Invalid JSON, unsupported schemas, or semantically invalid tasks or
+outbox events cause `TaskStorageError`; the invalid value is left untouched.
+Storage reads/writes that fail also throw `TaskStorageError`.
+
+The v2 key is separate from the v1 key so an older v1 application cannot
+overwrite the v2 record. Writes made by such an older tab remain isolated in
+the legacy key and are not merged automatically; a future application-level
+version coordinator must address stale-tab visibility.
 
 Each task has this shape:
 
@@ -87,6 +101,17 @@ timestamp. Timestamps are Unix milliseconds. `updatedAt` never precedes
   completion fields cannot be edited. An empty or unchanged update is a no-op.
 - `completeTask(id)` and `reopenTask(id)` change completion state. Repeating
   the current state is an idempotent no-op.
+- Every successful transition from incomplete to complete atomically adds one
+  `task.completed` activity event to the stored outbox. Reopening does not
+  remove past events; a later completion creates a new event ID. Creation,
+  edits, and reopening do not create activity events.
+- `getPendingActivityEvents()` returns immutable snapshots of unacknowledged
+  events. Each event has `{ eventId, sourceType, entityId, occurredAt }`;
+  `occurredAt` is the exact completion timestamp.
+- `acknowledgeActivityEvent(eventId)` removes only the matching pending event
+  and persists that acknowledgement. It returns `true` when it removed a
+  pending event and `false` when the event was already absent. Repeated
+  acknowledgements are harmless. Storage failures throw `TaskStorageError`.
 - `deleteTask(id)` removes and returns the deleted task snapshot.
 - `subscribe(listener)` immediately emits a `{ type: 'snapshot', tasks }`
   event, then emits `{ type, tasks, task }` after create, update, complete, or
@@ -100,8 +125,43 @@ timestamp. Timestamps are Unix milliseconds. `updatedAt` never precedes
 Reads reload the latest valid stored snapshot, so service instances can observe
 external storage updates on their next query. LocalStorage does not provide
 cross-tab transactions; simultaneous writes by separate tabs can still race.
-The engine does not subscribe to browser storage events or coordinate
-cross-tab locks.
+The engine does not coordinate cross-tab locks. Stale v1 writes cannot
+overwrite the separate v2 key, but are not automatically merged.
+
+## Opt-in IndexedDB repository
+
+`IndexedDbTaskRepository` is an independent asynchronous persistence interface
+for the existing `tasks` object store. It is constructed with an initialized
+shared EVOLVE database handle:
+
+```js
+import { openEvolveDatabase } from '../storage/evolve-database.js'
+import { IndexedDbTaskRepository } from './index.js'
+
+const database = await openEvolveDatabase()
+const repository = new IndexedDbTaskRepository(database)
+await repository.create(taskRecord)
+const task = await repository.get(taskRecord.id)
+const tasks = await repository.list({ status: 'pending' })
+await repository.update({ ...task, title: 'Review the roadmap' })
+await repository.delete(task.id)
+```
+
+`create` and `update` require complete validated task records; `create` rejects
+duplicate IDs and `update` rejects missing IDs. `get` returns `null` when
+absent. `list(options)` supports the same status, priority, due-date, and sort
+filters as `getTasks`. Every method is asynchronous and resolves only after its
+IndexedDB transaction completes. Stored records are validated on reads.
+Failures are surfaced as `TaskRepositoryError` or database transaction errors.
+
+This repository is not wired into `TaskService`; LocalStorage remains the live
+Task authority. It never falls back to LocalStorage. There is no dual-write or
+production Task/Goal migration preparation. The public migration APIs remain
+default-deny, and the production verification API returns `incomplete` without
+reading user storage. The executable preparation protocol and synthetic
+authorization exist only under `tests/helpers/`; they are not imported by
+production modules. A trusted, controlled legacy-client release boundary is
+still required before any production migration review; see the storage API.
 
 ## Errors
 
@@ -109,11 +169,13 @@ Methods throw typed errors with stable `code` values:
 
 - `TaskValidationError` (`TASK_VALIDATION_ERROR`) for invalid fields, IDs, or
   filters.
-- `TaskIdentifierError` (`TASK_IDENTIFIER_ERROR`) when an ID cannot be
-  generated or collides with an existing ID.
+- `TaskIdentifierError` (`TASK_IDENTIFIER_ERROR`) when a task or activity
+  event ID cannot be generated or collides with a pending ID.
 - `TaskNotFoundError` (`TASK_NOT_FOUND`) for update, completion, reopen, or
   deletion of a missing task.
 - `TaskStorageError` (`TASK_STORAGE_ERROR`) for unavailable, corrupt, or
   failing persistence.
+- `TaskRepositoryError` (`TASK_REPOSITORY_*`) for repository-specific
+  duplicate, missing-record, and invalid-record errors.
 - `TaskServiceDisposedError` (`TASK_SERVICE_DISPOSED`) for operations after
   disposal.

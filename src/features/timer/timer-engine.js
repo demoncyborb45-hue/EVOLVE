@@ -676,6 +676,51 @@ export class TimerEngine {
     return { ...result, sessions }
   }
 
+  getPendingActivityEvents() {
+    this.#assertInitialized()
+    const result = this.#persistence.getPendingActivityEvents()
+    if (!result.ok) {
+      this.#setPersistenceFailure('readFocusSessions', result.error)
+      return result
+    }
+
+    this.#clearPersistenceFailure('focusSessionsRead')
+    return {
+      ok: true,
+      events: Object.freeze(
+        result.events.map((event) => Object.freeze({ ...event })),
+      ),
+    }
+  }
+
+  acknowledgeActivityEvent(eventId) {
+    this.#assertInitialized()
+    if (this.#disposed) {
+      return {
+        ok: false,
+        error: new TimerTransitionError('This timer service has been disposed.'),
+      }
+    }
+    if (this.#controlStatus !== 'controller') {
+      return {
+        ok: false,
+        error: new TimerOwnershipError(this.#ownershipMessage()),
+      }
+    }
+
+    const result = this.#persistence.acknowledgeActivityEvent(eventId)
+    if (!result.ok) {
+      this.#setPersistenceFailure('acknowledgeActivityEvent', result.error)
+      return result
+    }
+
+    this.#clearPersistenceFailure('focusSessionsRead')
+    if (this.#pendingFocusSessions.length === 0) {
+      this.#clearPersistenceFailure('focusSessionsWrite')
+    }
+    return result
+  }
+
   checkpoint() {
     this.#assertInitialized()
     if (this.#controlStatus !== 'controller' || this.#disposed) {
@@ -990,13 +1035,15 @@ export class TimerEngine {
       persistenceFailure = { operation: 'recordFocusSession', error: stored.error }
     } else {
       this.#clearPersistenceFailure('focusSessionsRead')
-      this.#clearPersistenceFailure('focusSessionsWrite')
+      if (this.#pendingFocusSessions.length === 0) {
+        this.#clearPersistenceFailure('focusSessionsWrite')
+      }
     }
 
     const event = {
       type: 'focusSessionCompleted',
       session: { ...session },
-      persisted: stored.ok,
+      persisted: stored.ok && stored.eventPersisted,
       duplicate: stored.ok && !stored.inserted,
     }
     this.#state.sessionId = null
@@ -1118,7 +1165,6 @@ export class TimerEngine {
       const result = this.#persistence.appendFocusSession(session)
       if (result.ok) {
         this.#clearPersistenceFailure('focusSessionsRead')
-        this.#clearPersistenceFailure('focusSessionsWrite')
       } else {
         stillPending.push(session)
         this.#setPersistenceFailure('recordFocusSession', result.error)
@@ -1126,6 +1172,9 @@ export class TimerEngine {
     }
 
     this.#pendingFocusSessions = stillPending
+    if (previousCount > 0 && stillPending.length === 0) {
+      this.#clearPersistenceFailure('focusSessionsWrite')
+    }
     if (stillPending.length !== previousCount) {
       this.#pendingFocusSessionsDirty = true
       this.#broadcastPendingFocusSessions()
@@ -1142,6 +1191,7 @@ export class TimerEngine {
       readTimerState: 'timerStateRead',
       readFocusSessions: 'focusSessionsRead',
       recordFocusSession: 'focusSessionsWrite',
+      acknowledgeActivityEvent: 'focusSessionsWrite',
     }
     const category = categories[operation] ?? 'timerStateWrite'
     this.#persistenceFailures.set(category, error)

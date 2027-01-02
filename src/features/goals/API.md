@@ -33,19 +33,35 @@ goals.dispose()
 
 - `storage`: Storage-compatible object with `getItem` and `setItem`. Defaults
   to `globalThis.localStorage`.
-- `key`: optional storage key. Defaults to `evolve.goals.v1`.
+- `key`: optional storage key. Defaults to `evolve.goals.v2`. The default
+  store imports valid records from `evolve.goals.v1` when no v2 record exists.
 - `clock`: function returning a non-negative safe integer Unix timestamp in
   milliseconds. Defaults to `Date.now`.
 - `idFactory`: function returning a unique safe string ID. Defaults to a
   cryptographically random `goal-...` ID. Inject it in deterministic tests.
+- `activityEventIdFactory`: function returning a unique safe activity event ID.
+  Defaults to a cryptographically secure random ID. Inject this in deterministic
+  tests.
 - `onListenerError`: optional callback receiving `(error, event)` when a
   subscriber throws.
 
-The stored envelope is `{ schemaVersion: 1, goals: [...] }`. Invalid JSON,
-unsupported schemas, duplicate IDs, or semantically invalid records cause
-`GoalStorageError`. Invalid stored data is left untouched rather than replaced
-with an empty collection. Storage read/write failures also throw
-`GoalStorageError`.
+Data is stored in one LocalStorage value as
+`{ schemaVersion: 2, goals: [...], activityEvents: [...] }`. A valid v1
+`{ schemaVersion: 1, goals: [...] }` record is copied to the v2 key with an
+empty activity outbox; the v1 value is retained and no historical activity is
+inferred from existing goals. The v2 write is a single storage operation, so
+an interrupted/failed migration leaves the v1 record available for retry.
+Invalid JSON, unsupported schemas, duplicate IDs, or semantically invalid goal
+or outbox records cause `GoalStorageError`; invalid stored data is left
+untouched rather than replaced with an empty collection. Storage read/write
+failures also throw `GoalStorageError`.
+
+The v2 key is separate from the v1 key so an older v1 application cannot
+overwrite the v2 record. Writes made by such an older tab remain isolated in
+the legacy key and are not merged automatically. LocalStorage does not provide
+cross-tab transactions: simultaneous current-version writes or concurrent
+first-use migrations may race. An application-level version coordinator and
+lock are still required for full stale-tab and multi-tab protection.
 
 Each stored goal has these fields:
 
@@ -112,6 +128,18 @@ The current month is determined in UTC from the injected clock.
 - `completeGoal(id)` sets progress to the target.
 - `reopenGoal(id, progress = 0)` sets progress below the target (zero by
   default); pass a lower value to retain some progress.
+- Every persisted progress mutation whose resulting progress exceeds its prior
+  value atomically adds one `goal.progress-increased` activity event. The
+  event has `{ eventId, sourceType, entityId, occurredAt, progressBefore,
+  progressAfter }`. `occurredAt` is the exact mutation timestamp. Decreases,
+  target-only edits, creation (including nonzero initial progress), deletion,
+  and archival do not create activity.
+- `getPendingActivityEvents()` returns immutable snapshots of unacknowledged
+  events.
+- `acknowledgeActivityEvent(eventId)` removes only the matching pending event
+  and persists that acknowledgement. It returns `true` when it removed a
+  pending event and `false` when the event was already absent. Repeated
+  acknowledgements are harmless. Storage failures throw `GoalStorageError`.
 - `deleteGoal(id)` deletes and returns the deleted snapshot.
 - `archiveGoal(id)` and `restoreGoal(id)` archive or restore one goal.
 - `archiveGoalsBefore('YYYY-MM')` archives non-archived goals whose `endDate`
@@ -130,9 +158,45 @@ The current month is determined in UTC from the injected clock.
 - `calculateCompletionPercentage(progress, targetValue)` is also exported as
   a pure helper for callers that need to format an independently held value.
 
-Reads reload the latest valid stored collection, so service instances can
-observe storage updates on the next query. LocalStorage has no cross-tab
-transaction primitive; simultaneous writes from separate tabs can race.
+Reads reload the latest valid stored snapshot, so service instances can observe
+external storage updates on their next query.
+
+## Opt-in IndexedDB repository
+
+`IndexedDbGoalRepository` is an independent asynchronous persistence interface
+for the existing `goals` object store. It is constructed with an initialized
+shared EVOLVE database handle:
+
+```js
+import { openEvolveDatabase } from '../storage/evolve-database.js'
+import { IndexedDbGoalRepository } from './index.js'
+
+const database = await openEvolveDatabase()
+const repository = new IndexedDbGoalRepository(database)
+await repository.create(goalRecord)
+const goal = await repository.get(goalRecord.id)
+const goals = await repository.list({ status: 'pending' })
+const februaryGoals = await repository.listForMonth('2027-02')
+await repository.update({ ...goal, progress: 2 })
+await repository.delete(goal.id)
+```
+
+`create` and `update` require complete validated goal records; `create`
+rejects duplicate IDs and `update` rejects missing IDs. `get` returns `null`
+when absent. `list(options)` supports the same status, category, archive, and
+sort filters as `getGoals`; `listForMonth` applies the existing inclusive
+month-overlap rule. Every method resolves only after its IndexedDB transaction
+completes. Stored records are validated on reads. Failures are surfaced as
+`GoalRepositoryError` or database transaction errors.
+
+This repository is not wired into `GoalService`; LocalStorage remains the live
+Goal authority. It never falls back to LocalStorage. There is no dual-write or
+production Task/Goal migration preparation. The public migration APIs remain
+default-deny, and the production verification API returns `incomplete` without
+reading user storage. The executable preparation protocol and synthetic
+authorization exist only under `tests/helpers/`; they are not imported by
+production modules. A trusted, controlled legacy-client release boundary is
+still required before any production migration review; see the storage API.
 
 ## Errors
 
@@ -140,10 +204,12 @@ Methods throw typed errors with stable `code` values:
 
 - `GoalValidationError` (`GOAL_VALIDATION_ERROR`) for invalid values, IDs,
   dates, or filters.
-- `GoalIdentifierError` (`GOAL_IDENTIFIER_ERROR`) when an ID cannot be
-  generated or collides with an existing ID.
+- `GoalIdentifierError` (`GOAL_IDENTIFIER_ERROR`) when a goal or activity
+  event ID cannot be generated or collides with a pending ID.
 - `GoalNotFoundError` (`GOAL_NOT_FOUND`) for operations on a missing goal.
 - `GoalStorageError` (`GOAL_STORAGE_ERROR`) for unavailable, corrupt, or
   failing persistence.
+- `GoalRepositoryError` (`GOAL_REPOSITORY_*`) for repository-specific
+  duplicate, missing-record, and invalid-record errors.
 - `GoalServiceDisposedError` (`GOAL_SERVICE_DISPOSED`) for operations after
   disposal.

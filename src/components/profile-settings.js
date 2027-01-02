@@ -13,12 +13,13 @@ export function renderProfileSettings() {
       <div class="settings-layout">
         <nav class="settings-nav" aria-label="Settings sections">
           <span class="settings-nav-label">YOUR SPACE</span>
-          <button class="settings-tab is-active" type="button" aria-current="page">${icon('profile')} Profile</button>
+          <span class="settings-tab is-active" aria-current="page">${icon('profile')} Profile</span>
+          <a class="settings-tab" href="#focus" data-open-focus-settings>${icon('focus')} Timer settings</a>
         </nav>
         <section class="settings-section" aria-labelledby="profile-settings-title">
           <span class="eyebrow">PROFILE</span>
           <h3 id="profile-settings-title">Personal details</h3>
-          <p class="settings-description">A few details to make your space feel like yours.</p>
+          <p class="settings-description">A few details to make your space feel like yours. Timer preferences live in Focus settings.</p>
           <form id="profile-form">
             <label class="settings-field" for="display-name">
               <span>Display name</span>

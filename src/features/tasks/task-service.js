@@ -9,6 +9,7 @@ import {
   normalizeNewTask,
   normalizeTaskChanges,
   normalizeTaskFilters,
+  validateTaskActivityEventId,
   validateTaskId,
   validateTaskRecord,
 } from './task-validation.js'
@@ -28,6 +29,22 @@ function createRandomTaskId() {
 
   throw new TaskIdentifierError(
     'A secure random ID generator is unavailable; inject an idFactory to create tasks.',
+  )
+}
+
+function createRandomTaskActivityEventId() {
+  const cryptoProvider = globalThis.crypto
+  if (typeof cryptoProvider?.randomUUID === 'function') {
+    return `task-completion-${cryptoProvider.randomUUID()}`
+  }
+  if (typeof cryptoProvider?.getRandomValues === 'function') {
+    const bytes = cryptoProvider.getRandomValues(new Uint8Array(16))
+    const randomPart = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
+    return `task-completion-${randomPart}`
+  }
+
+  throw new TaskIdentifierError(
+    'A secure random ID generator is unavailable; inject an activityEventIdFactory to complete tasks.',
   )
 }
 
@@ -100,8 +117,10 @@ export class TaskService {
   #storage
   #clock
   #idFactory
+  #activityEventIdFactory
   #onListenerError
   #tasks
+  #activityEvents
   #listeners = new Set()
   #disposed = false
 
@@ -110,6 +129,7 @@ export class TaskService {
     key,
     clock = () => Date.now(),
     idFactory = createRandomTaskId,
+    activityEventIdFactory = createRandomTaskActivityEventId,
     onListenerError = (error) => console.error('Task service listener failed.', error),
   } = {}) {
     if (typeof clock !== 'function') {
@@ -118,6 +138,11 @@ export class TaskService {
     if (typeof idFactory !== 'function') {
       throw new TaskValidationError('idFactory must be a function returning a task ID.')
     }
+    if (typeof activityEventIdFactory !== 'function') {
+      throw new TaskValidationError(
+        'activityEventIdFactory must be a function returning an activity event ID.',
+      )
+    }
     if (typeof onListenerError !== 'function') {
       throw new TaskValidationError('onListenerError must be a function.')
     }
@@ -125,8 +150,11 @@ export class TaskService {
     this.#storage = new TaskStorage({ storage, key })
     this.#clock = clock
     this.#idFactory = idFactory
+    this.#activityEventIdFactory = activityEventIdFactory
     this.#onListenerError = onListenerError
-    this.#tasks = this.#storage.load()
+    const state = this.#storage.load()
+    this.#tasks = state.tasks
+    this.#activityEvents = state.activityEvents
   }
 
   getTasks(options = {}) {
@@ -157,6 +185,31 @@ export class TaskService {
     validateTaskId(id)
     const task = this.#refresh().find((candidate) => candidate.id === id)
     return snapshotTask(task ?? null)
+  }
+
+  getPendingActivityEvents() {
+    this.#assertActive()
+    this.#refresh()
+    return Object.freeze(
+      this.#activityEvents.map((event) => Object.freeze({ ...event })),
+    )
+  }
+
+  acknowledgeActivityEvent(eventId) {
+    this.#assertActive()
+    validateTaskActivityEventId(eventId)
+    this.#refresh()
+
+    if (!this.#activityEvents.some((event) => event.eventId === eventId)) {
+      return false
+    }
+
+    const activityEvents = this.#activityEvents.filter(
+      (event) => event.eventId !== eventId,
+    )
+    this.#storage.save(this.#tasks, activityEvents)
+    this.#activityEvents = activityEvents
+    return true
   }
 
   createTask(input) {
@@ -307,19 +360,40 @@ export class TaskService {
     validateTaskRecord(task)
     const next = [...current]
     next[index] = task
-    this.#commit(next, completed ? 'taskcompleted' : 'taskreopened', task)
+    let activityEvents = this.#activityEvents
+    if (completed) {
+      const eventId = this.#createActivityEventId()
+      activityEvents = [
+        ...activityEvents,
+        Object.freeze({
+          eventId,
+          sourceType: 'task.completed',
+          entityId: task.id,
+          occurredAt: timestamp,
+        }),
+      ]
+    }
+    this.#commit(
+      next,
+      completed ? 'taskcompleted' : 'taskreopened',
+      task,
+      undefined,
+      activityEvents,
+    )
     return snapshotTask(task)
   }
 
   #refresh() {
-    const tasks = this.#storage.load()
-    this.#tasks = tasks
-    return tasks
+    const state = this.#storage.load()
+    this.#tasks = state.tasks
+    this.#activityEvents = state.activityEvents
+    return state.tasks
   }
 
-  #commit(tasks, type, task, taskId) {
-    this.#storage.save(tasks)
+  #commit(tasks, type, task, taskId, activityEvents = this.#activityEvents) {
+    this.#storage.save(tasks, activityEvents)
     this.#tasks = tasks
+    this.#activityEvents = activityEvents
     const event = {
       type,
       tasks: snapshotTasks(tasks),
@@ -331,6 +405,33 @@ export class TaskService {
       event.taskId = taskId
     }
     this.#emit(Object.freeze(event))
+  }
+
+  #createActivityEventId() {
+    let eventId
+    try {
+      eventId = this.#activityEventIdFactory()
+    } catch (error) {
+      throw new TaskIdentifierError(
+        'Unable to generate a task completion activity event ID.',
+        { cause: error },
+      )
+    }
+
+    try {
+      validateTaskActivityEventId(eventId)
+    } catch (error) {
+      throw new TaskIdentifierError(
+        'The activityEventIdFactory returned an invalid event ID.',
+        { cause: error },
+      )
+    }
+    if (this.#activityEvents.some((event) => event.eventId === eventId)) {
+      throw new TaskIdentifierError(
+        `The activityEventIdFactory returned a pending event ID "${eventId}" again.`,
+      )
+    }
+    return eventId
   }
 
   #emit(event) {
