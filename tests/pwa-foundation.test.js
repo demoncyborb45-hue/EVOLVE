@@ -3,6 +3,12 @@ import { readFile } from 'node:fs/promises'
 import vm from 'node:vm'
 import test from 'node:test'
 
+import {
+  normalizeBasePath,
+  projectAssetPath,
+  rewriteManifestForBase,
+} from '../vite.config.js'
+
 const serviceWorkerSource = await readFile(
   new URL('../public/sw.js', import.meta.url),
   'utf8',
@@ -140,13 +146,33 @@ async function activate(worker) {
 
 test('web manifest declares a valid application shell and existing icon', async () => {
   assert.equal(manifest.name, 'EVOLVE')
-  assert.equal(manifest.start_url, '/')
-  assert.equal(manifest.scope, '/')
+  assert.equal(manifest.start_url, './')
+  assert.equal(manifest.scope, './')
+  assert.equal(manifest.id, './')
   assert.ok(manifest.icons.length > 0)
   for (const icon of manifest.icons) {
     assert.match(icon.type, /^image\//)
-    await readFile(new URL(`../public${icon.src}`, import.meta.url))
+    await readFile(new URL(`../public/${icon.src}`, import.meta.url))
   }
+})
+
+test('GitHub Pages base and manifest paths remain inside the EVOLVE scope', () => {
+  const base = normalizeBasePath('/EVOLVE/')
+  assert.equal(base, '/EVOLVE/')
+  assert.equal(projectAssetPath(base, 'index.html'), '/EVOLVE/index.html')
+  assert.equal(projectAssetPath(base, 'manifest.webmanifest'), '/EVOLVE/manifest.webmanifest')
+  assert.equal(projectAssetPath(base, 'assets/app.js'), '/EVOLVE/assets/app.js')
+  assert.equal(projectAssetPath('/', 'assets/app.js'), '/assets/app.js')
+
+  const productionManifest = rewriteManifestForBase(manifest, base)
+  assert.equal(productionManifest.id, '/EVOLVE/')
+  assert.equal(productionManifest.start_url, '/EVOLVE/')
+  assert.equal(productionManifest.scope, '/EVOLVE/')
+  assert.equal(productionManifest.icons[0].src, '/EVOLVE/icons/evolve.svg')
+  assert.ok(
+    ['/EVOLVE/index.html', '/EVOLVE/manifest.webmanifest', '/EVOLVE/assets/app.js']
+      .every((asset) => asset.startsWith('/EVOLVE/')),
+  )
 })
 
 test('installation verifies and caches the full shell before activation', async () => {

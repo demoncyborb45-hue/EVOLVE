@@ -77,6 +77,24 @@ The preview command starts the local production build. Production PWA behavior
 requires an HTTP(S) origin and a browser that supports service workers.
 `file://` pages are not a supported service-worker deployment.
 
+When testing the production build locally, open
+`http://127.0.0.1:4173/EVOLVE/` for the project-base preview.
+
+## GitHub Pages deployment
+
+The repository includes `.github/workflows/deploy.yml` for the project site:
+`https://demoncyborb45-hue.github.io/EVOLVE/`.
+
+Production builds use the `/EVOLVE/` Vite base path. Local `npm.cmd run dev`
+continues to use `/`, while `npm.cmd run build` produces project-scoped asset,
+manifest and precache paths.
+
+The workflow runs tests and builds before uploading `dist` to GitHub Pages.
+It deploys only after a successful build and test run. The repository Settings
+must enable Pages with GitHub Actions as the deployment source. This
+configuration does not deploy or publish anything automatically until changes
+are merged into `main` and the workflow is authorized to run.
+
 ## Offline and PWA behavior
 
 EVOLVE caches the production application shell and required static assets after

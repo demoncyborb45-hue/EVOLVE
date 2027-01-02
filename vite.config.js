@@ -14,6 +14,40 @@ function getReleaseId() {
   return configuredRelease || `${packageMetadata.version}-${Date.now()}`
 }
 
+export function normalizeBasePath(base) {
+  if (base === undefined || base === null || base === '') {
+    return '/'
+  }
+  const withLeadingSlash = base.startsWith('/') ? base : `/${base}`
+  return withLeadingSlash.endsWith('/') ? withLeadingSlash : `${withLeadingSlash}/`
+}
+
+export function projectAssetPath(base, fileName) {
+    const normalizedBase = normalizeBasePath(base)
+  const normalizedFileName = fileName
+    .replace(/^\.?\//, '')
+    .replace(/^\/+/, '')
+  return normalizedBase === '/'
+    ? `/${normalizedFileName}`
+    : `${normalizedBase}${normalizedFileName}`
+}
+
+export function rewriteManifestForBase(manifest, base) {
+  const normalizedBase = normalizeBasePath(base)
+  return {
+    ...manifest,
+    id: normalizedBase,
+    start_url: normalizedBase,
+    scope: normalizedBase,
+    icons: Array.isArray(manifest.icons)
+      ? manifest.icons.map((icon) => ({
+          ...icon,
+          src: projectAssetPath(normalizedBase, icon.src),
+        }))
+      : [],
+  }
+}
+
 function listFiles(directory) {
   if (!statSync(directory).isDirectory()) {
     return [directory]
@@ -24,7 +58,7 @@ function listFiles(directory) {
   )
 }
 
-function createPrecacheManifestPlugin(releaseId) {
+function createPrecacheManifestPlugin(releaseId, base) {
   return {
     name: 'evolve-precache-manifest',
     apply: 'build',
@@ -33,6 +67,7 @@ function createPrecacheManifestPlugin(releaseId) {
         projectRoot,
         outputOptions.dir || 'dist',
       )
+    const normalizedBase = normalizeBasePath(base)
       const serviceWorkerPath = resolve(outputDirectory, 'sw.js')
       const serviceWorker = readFileSync(serviceWorkerPath, 'utf8')
       const releasePlaceholder = "'__EVOLVE_APP_RELEASE_ID__'"
@@ -59,17 +94,31 @@ function createPrecacheManifestPlugin(releaseId) {
           const fileName = relative(outputDirectory, filePath)
             .split(sep)
             .join('/')
-          return `/${fileName}`
+          return projectAssetPath(normalizedBase, fileName)
         })
         .sort()
 
-      if (!assets.includes('/index.html') || !assets.includes('/manifest.webmanifest')) {
+      const indexPath = projectAssetPath(normalizedBase, 'index.html')
+      const manifestPath = projectAssetPath(normalizedBase, 'manifest.webmanifest')
+      if (!assets.includes(indexPath) || !assets.includes(manifestPath)) {
         throw new Error('The offline shell is missing its HTML or web manifest.')
       }
 
+      const manifestFilePath = resolve(outputDirectory, 'manifest.webmanifest')
+      const sourceManifest = JSON.parse(readFileSync(manifestFilePath, 'utf8'))
+      writeFileSync(
+        manifestFilePath,
+        `${JSON.stringify(rewriteManifestForBase(sourceManifest, normalizedBase), null, 2)}\n`,
+      )
+
+      const rewrittenAssets = assets.map((asset) =>
+        asset === manifestPath
+          ? manifestPath
+          : asset,
+      )
       writeFileSync(
         resolve(outputDirectory, 'precache-manifest.json'),
-        `${JSON.stringify({ releaseId, assets }, null, 2)}\n`,
+        `${JSON.stringify({ releaseId, assets: rewrittenAssets }, null, 2)}\n`,
       )
     },
   }
@@ -77,12 +126,14 @@ function createPrecacheManifestPlugin(releaseId) {
 
 export default defineConfig(() => {
   const releaseId = getReleaseId()
+  const base = process.env.npm_lifecycle_event === 'dev' ? '/' : '/EVOLVE/'
 
   return {
+    base,
     define: {
       __EVOLVE_APP_RELEASE_ID__: JSON.stringify(releaseId),
       __EVOLVE_PWA_ENABLED__: 'true',
     },
-    plugins: [createPrecacheManifestPlugin(releaseId)],
+    plugins: [createPrecacheManifestPlugin(releaseId, base)],
   }
 })
