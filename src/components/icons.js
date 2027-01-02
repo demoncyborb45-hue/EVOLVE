@@ -19,6 +19,8 @@ const paths = {
   book: '<path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v16H6.5A2.5 2.5 0 0 0 4 21V5.5Zm0 13A2.5 2.5 0 0 1 6.5 16H20M8 7h8m-8 3h6"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.9 4.9l1.4 1.4m11.4 11.4 1.4 1.4M2 12h2m16 0h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   chevronDown: '<path d="m7 10 5 5 5-5"/>',
+  chevronLeft: '<path d="m14 7-5 5 5 5"/>',
+  chevronRight: '<path d="m10 7 5 5-5 5"/>',
   clock: '<circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/>',
   leaf: '<path d="M20.5 3.5C11 3.5 5 5.5 5 12a6.5 6.5 0 0 0 6.5 6.5c6.5 0 8.5-6 9-15Z"/><path d="M3.5 21c2.5-5 6-8.5 11-11"/>',
   trend: '<path d="m3 17 6-6 4 4 8-9"/><path d="M14 6h7v7"/>',

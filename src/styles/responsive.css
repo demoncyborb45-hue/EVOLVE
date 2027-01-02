@@ -38,9 +38,61 @@
     border-bottom: 1px solid var(--color-border);
   }
 
+  .sidebar.is-collapsed {
+    align-items: center;
+    width: 100%;
+    padding: 12px 25px;
+  }
+
+  .sidebar.is-collapsed .sidebar-brand-row {
+    width: auto;
+    flex-direction: row;
+  }
+
+  .sidebar.is-collapsed .side-nav,
+  .sidebar.is-collapsed .nav-link {
+    display: initial;
+  }
+
+  .sidebar.is-collapsed .brand-copy {
+    display: grid;
+  }
+
+  .sidebar.is-collapsed .profile-copy {
+    display: grid;
+  }
+
+  .sidebar.is-collapsed .nav-link {
+    display: flex;
+  }
+
+  .sidebar.is-collapsed .side-nav {
+    width: auto;
+    margin-top: 0;
+  }
+
+  .sidebar.is-collapsed .nav-link > span:not(.nav-count) {
+    display: inline;
+  }
+
+  .sidebar.is-collapsed .nav-count {
+    position: static;
+    display: grid;
+  }
+
+  .sidebar.is-collapsed .nav-link {
+    justify-content: flex-start;
+    min-height: 36px;
+    padding: 0 9px;
+  }
+
   .brand {
     flex: 0 0 auto;
     padding: 0;
+  }
+
+  .sidebar-collapse-button {
+    display: none;
   }
 
   .brand-mark {
@@ -97,6 +149,13 @@
     margin-left: 0;
     padding: 30px clamp(22px, 4vw, 48px) 25px;
   }
+
+  #focus,
+  #tasks,
+  #goals,
+  #analytics {
+    scroll-margin-top: 112px;
+  }
 }
 
 @media (max-width: 800px) {
@@ -133,6 +192,10 @@
 
   .chart-panel {
     grid-column: 1 / -1;
+  }
+
+  .analytics-summary-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 
   .chart-wrap {
@@ -187,8 +250,13 @@
 
   .topbar {
     align-items: flex-start;
+    flex-wrap: wrap;
     gap: 16px;
     margin-bottom: 27px;
+  }
+
+  .greeting {
+    flex-basis: 100%;
   }
 
   .greeting .eyebrow {
@@ -205,22 +273,50 @@
   }
 
   .topbar-actions {
-    gap: 0;
+    width: 100%;
+    gap: 8px;
   }
 
   .search-field {
-    display: none;
-  }
-
-  .notification-button {
-    width: 36px;
-    height: 36px;
-    margin-right: 8px;
+    display: flex;
+    width: auto;
+    min-width: 0;
+    flex: 1;
   }
 
   .avatar-large {
     width: 36px;
     height: 36px;
+  }
+
+  .search-status {
+    margin: -17px 0 15px;
+  }
+
+  .analytics-metric-control select {
+    max-width: 120px;
+    min-height: 32px;
+    padding: 0 7px;
+  }
+
+  .analytics-summary-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .analytics-summary-heading > span {
+    text-align: left;
+  }
+
+  .analytics-summary-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .chart-footnote {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 6px;
   }
 
   .sample-note {
@@ -378,6 +474,14 @@
 
   .task-more {
     opacity: 1;
+  }
+
+  .goal-more {
+    opacity: 1;
+  }
+
+  .goal-form-grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 
   .chart-wrap {

@@ -90,6 +90,11 @@
   background: transparent;
   font-size: 11px;
   text-align: left;
+  text-decoration: none;
+}
+
+.settings-nav a.settings-tab {
+  cursor: pointer;
 }
 
 .settings-tab .icon {
